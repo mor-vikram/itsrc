@@ -59,7 +59,7 @@ menu_items = [
     "Already Registered (Re-print/Modify)",
     "Insight",
     "Events Schedule",
-    "Doubles Partner Selection",
+    "Doubles/Team Partner Selection",
     "Leadership Board"
 ]
 if st.session_state.get("user"):
@@ -368,7 +368,7 @@ class NeonQueryResponse:
 class NeonTableQuery:
     """Minimal query builder supporting operations used by this Streamlit app."""
     ALLOWED_TABLES = {
-        "participants", "admins", "winners", "match_draws", "doubles_partners"
+        "participants", "admins", "winners", "match_draws", "doubles_partners", "team_event_registrations"
     }
 
     def __init__(self, database_url, table_name):
@@ -535,7 +535,7 @@ if DATABASE_URL:
             with _conn.cursor() as _cur:
                 _cur.execute("SELECT 1")
                 _cur.fetchone()
-      
+        
     except Exception as _db_error:
         st.sidebar.error("Neon database connection failed")
         st.error(f"Unable to connect to Neon. Check DATABASE_URL and network access. Details: {_db_error}")
@@ -927,6 +927,34 @@ def load_pairs_for_event(event_name, season=None):
     except Exception as e:
         st.error(f"Error loading pairs: {e}")
         return pd.DataFrame()
+
+def save_team_registration(team):
+    """Save a four-member team registration for a team event."""
+    try:
+        payload = dict(team)
+        payload["season"] = CURRENT_SEASON
+        neon_client.table("team_event_registrations").insert(payload).execute()
+        return True
+    except Exception as e:
+        st.error(f"Error saving team registration: {e}")
+        return False
+
+
+def load_teams_for_event(event_name=None, season=None):
+    """Load registered teams, optionally filtered by event and season."""
+    try:
+        query = neon_client.table("team_event_registrations").select("*").eq(
+            "season", season or selected_season()
+        )
+        if event_name:
+            query = query.eq("event_name", event_name)
+        resp = query.order("id", desc=False).execute()
+        data = resp.data or []
+        return pd.DataFrame(data) if data else pd.DataFrame()
+    except Exception as e:
+        st.error(f"Error loading team registrations: {e}")
+        return pd.DataFrame()
+
 
 # ---------- Doubles helpers ----------
 
@@ -1621,20 +1649,20 @@ if menu == "Participant Registration":
     <div class="reg-hero">
       <h2>🏆 ITSRC Sports Meet · 2026–27</h2>
       <p>Income Tax Sports & Recreation Club, Vadodara</p>
-      <span class="reg-chip">🗓️ 20 Nov – 15 Dec 2026</span>
+      <span class="reg-chip">🗓️ 21 Nov – 15 Dec 2026</span>
       <span class="reg-chip">💳 Registration ₹250</span>
       <span class="reg-chip">⏰ Late fee ₹150 after 13 Dec</span>
     </div>
     """, unsafe_allow_html=True)
 
     # Registration window and fee rules
-    REGISTRATION_START = datetime(2026, 11, 20).date()
+    REGISTRATION_START = datetime(2026, 11, 19).date()
     LAST_REG_DATE = datetime(2026, 12, 13).date()
     REGISTRATION_DEADLINE = datetime(2026, 12, 15).date()
     today = datetime.today().date()
 
     if today < REGISTRATION_START:
-        st.info("📅 Registrations open on **20 November 2026**.")
+        st.info("📅 Registrations open on **21 November 2026**.")
         st.stop()
     if today > REGISTRATION_DEADLINE:
         st.error("🚫 Registration for 2026–27 is closed.")
@@ -1835,10 +1863,10 @@ if menu == "Participant Registration":
                 st.error(f"Registration failed: {exc}")
 
 # ---------------------
-# Doubles Partner Selection / Registration (Neon)
+# Doubles/Team Partner Selection / Registration (Neon)
 # ---------------------
-if menu == "Doubles Partner Selection":
-    st.title("🤝 Doubles Partner Registration")
+if menu == "Doubles/Team Partner Selection":
+    st.title("🤝 Doubles and Team Partner Registration")
     st.caption(f"ITSRC Sports Meet · {CURRENT_SEASON}")
     st.markdown("Choose an event, select two approved participants from the same house, review the pair and confirm registration.")
 
@@ -1850,7 +1878,13 @@ if menu == "Doubles Partner Selection":
     if not doubles_events:
         st.warning("No doubles events are configured for this season.")
     else:
-        reg_tab, view_tab = st.tabs(["➕ Register a Pair", "📋 Registered Pairs"])
+        team_events = [
+            event for group_events in event_details.values()
+            for event in group_events if "relay" in event.lower()
+        ]
+        reg_tab, team_tab, view_tab = st.tabs([
+            "➕ Register a Pair", "👥 Register a Team", "📋 Registered Pairs / Teams"
+        ])
 
         with reg_tab:
             st.info("Both players must be approved for the selected event and belong to the same house. Mixed Doubles permits one male and one female player.")
@@ -1958,22 +1992,206 @@ if menu == "Doubles Partner Selection":
                                     st.session_state.pop("pending_pair_neon", None)
                                     st.rerun()
 
-        with view_tab:
-            view_event = st.selectbox("🏅 Filter by event", ["All Doubles Events"] + doubles_events, key="dbl_view_event_neon")
-            pairs = load_all_pairs(season=CURRENT_SEASON)
-            if pairs.empty:
-                st.info("No doubles pairs have been registered for this season yet.")
+        with team_tab:
+            st.markdown("### 👥 Team Event Registration")
+            if not team_events:
+                st.info("No team events (such as relay races) are currently configured.")
             else:
-                if view_event != "All Doubles Events":
-                    pairs = pairs[pairs["event_name"].astype(str).eq(view_event)]
-                if pairs.empty:
-                    st.info("No pairs found for this event.")
+                st.info(
+                    "For relay races, register a team of four approved participants. "
+                    "All four members must belong to the same House, be approved, and "
+                    "have selected the chosen event in their individual registration."
+                )
+                team_event = st.selectbox(
+                    "🏅 Select team event", team_events, key="team_event_neon"
+                )
+                team_participants = load_all_participants_df(season=CURRENT_SEASON)
+
+                if team_participants.empty:
+                    st.warning("No participant registrations were found for this season.")
                 else:
-                    display = pairs.copy()
-                    display["Pair"] = display["player1_name"].astype(str) + " + " + display["player2_name"].astype(str)
-                    display = display[["event_name", "Pair", "house"]].rename(columns={"event_name":"Event", "house":"House"})
-                    st.dataframe(display, use_container_width=True, hide_index=True)
-                    st.download_button("⬇️ Download pair list (CSV)", display.to_csv(index=False).encode("utf-8"), file_name=f"doubles_pairs_{CURRENT_SEASON}.csv", mime="text/csv")
+                    if "All Selected Events" not in team_participants.columns and "all_selected_events" in team_participants.columns:
+                        team_participants["All Selected Events"] = team_participants["all_selected_events"]
+                    if "contact" not in team_participants.columns and "Contact" in team_participants.columns:
+                        team_participants["contact"] = team_participants["Contact"]
+                    if "status" not in team_participants.columns:
+                        team_participants["status"] = "Pending"
+
+                    required_team_cols = {"name", "house", "gender", "contact", "status", "All Selected Events"}
+                    missing_team_cols = required_team_cols - set(team_participants.columns)
+                    if missing_team_cols:
+                        st.error("Participant data is missing required columns: " + ", ".join(sorted(missing_team_cols)))
+                    else:
+                        eligible_team = team_participants[
+                            team_participants["status"].fillna("Pending").astype(str).str.strip().str.lower().eq("approved")
+                            & team_participants["All Selected Events"].apply(
+                                lambda value: is_registered_for_event(value, team_event)
+                            )
+                        ].copy()
+                        eligible_team["contact"] = eligible_team["contact"].astype(str).str.strip()
+                        eligible_team = eligible_team[eligible_team["contact"].ne("")].drop_duplicates(subset=["contact"])
+
+                        existing_teams = load_teams_for_event(team_event, season=CURRENT_SEASON)
+                        already_assigned = set()
+                        if not existing_teams.empty:
+                            for _, existing_team in existing_teams.iterrows():
+                                already_assigned.update(
+                                    str(existing_team.get(f"player{i}_contact", "")).strip()
+                                    for i in range(1, 5)
+                                )
+                        eligible_team = eligible_team[~eligible_team["contact"].isin(already_assigned)]
+
+                        if len(eligible_team) < 4:
+                            st.warning(
+                                f"Only {len(eligible_team)} eligible, unassigned participant(s) are available. "
+                                "Four participants are required to register a relay team."
+                            )
+                        else:
+                            st.caption(f"{len(eligible_team)} eligible participant(s) available")
+                            team_houses = sorted(eligible_team["house"].dropna().astype(str).unique().tolist())
+                            chosen_house = st.selectbox(
+                                "🏠 Select House", team_houses, key="team_house_neon"
+                            )
+                            house_candidates = eligible_team[
+                                eligible_team["house"].astype(str).eq(chosen_house)
+                            ].copy()
+                            genders = sorted(house_candidates["gender"].dropna().astype(str).unique().tolist())
+                            chosen_gender = st.selectbox(
+                                "Gender category", genders, key="team_gender_neon"
+                            )
+                            gender_candidates = house_candidates[
+                                house_candidates["gender"].astype(str).str.lower().eq(chosen_gender.lower())
+                            ].copy()
+
+                            def _team_candidate_label(row):
+                                return f"{row['name']} · {row['house']} · {row['gender']} · {row['contact']}"
+
+                            team_candidate_rows = {
+                                str(row["contact"]): row for _, row in gender_candidates.iterrows()
+                            }
+                            if len(team_candidate_rows) < 4:
+                                st.warning(
+                                    f"Only {len(team_candidate_rows)} eligible {chosen_gender} participant(s) "
+                                    f"are available in {chosen_house}. Four are required."
+                                )
+                            else:
+                                team_contacts = list(team_candidate_rows.keys())
+                                team_labels = {
+                                    contact: _team_candidate_label(row)
+                                    for contact, row in team_candidate_rows.items()
+                                }
+                                member_cols = st.columns(2)
+                                selected_contacts = []
+                                for idx in range(4):
+                                    with member_cols[idx % 2]:
+                                        selected = st.selectbox(
+                                            f"Team Member {idx + 1}",
+                                            team_contacts,
+                                            format_func=lambda value: team_labels[value],
+                                            key=f"team_member_{idx + 1}_neon",
+                                        )
+                                    selected_contacts.append(selected)
+
+                                if st.button(
+                                    "🔍 Review Team", key="team_review_neon",
+                                    type="primary", use_container_width=True
+                                ):
+                                    if len(set(selected_contacts)) != 4:
+                                        st.error("Please select four different participants.")
+                                        st.session_state.pop("pending_team_neon", None)
+                                    else:
+                                        chosen_rows = [team_candidate_rows[c] for c in selected_contacts]
+                                        st.session_state["pending_team_neon"] = {
+                                            "event": team_event,
+                                            "house": chosen_house,
+                                            "gender": chosen_gender,
+                                            "members": [
+                                                {
+                                                    "name": str(row["name"]),
+                                                    "contact": str(row["contact"]),
+                                                    "gender": str(row["gender"]),
+                                                }
+                                                for row in chosen_rows
+                                            ],
+                                        }
+
+                                pending_team = st.session_state.get("pending_team_neon")
+                                if pending_team and pending_team.get("event") == team_event:
+                                    st.markdown("#### ✅ Confirm team details")
+                                    st.write(f"**{pending_team['event']} · {pending_team['house']} · {pending_team['gender']}**")
+                                    for idx, member in enumerate(pending_team["members"], start=1):
+                                        st.write(f"{idx}. **{member['name']}** — {member['contact']}")
+                                    confirm_team_col, cancel_team_col = st.columns(2)
+                                    with confirm_team_col:
+                                        if st.button(
+                                            "💾 Confirm & Register Team",
+                                            key="team_confirm_neon", type="primary",
+                                            use_container_width=True
+                                        ):
+                                            team_payload = {
+                                                "event_name": pending_team["event"],
+                                                "house": pending_team["house"],
+                                                "gender": pending_team["gender"],
+                                                "season": CURRENT_SEASON,
+                                            }
+                                            for idx, member in enumerate(pending_team["members"], start=1):
+                                                team_payload[f"player{idx}_name"] = member["name"]
+                                                team_payload[f"player{idx}_contact"] = member["contact"]
+                                            if save_team_registration(team_payload):
+                                                st.session_state.pop("pending_team_neon", None)
+                                                st.success("Relay team registered successfully!")
+                                                st.balloons()
+                                                st.rerun()
+                                    with cancel_team_col:
+                                        if st.button("Cancel", key="team_cancel_neon", use_container_width=True):
+                                            st.session_state.pop("pending_team_neon", None)
+                                            st.rerun()
+
+        with view_tab:
+            view_event_options = ["All Doubles Events"] + doubles_events + ["All Team Events"] + team_events
+            view_event = st.selectbox(
+                "🏅 Filter by event", view_event_options, key="dbl_view_event_neon"
+            )
+            pairs = load_all_pairs(season=CURRENT_SEASON)
+            teams = load_teams_for_event(season=CURRENT_SEASON)
+            display_rows = []
+
+            if not pairs.empty and view_event not in team_events and view_event != "All Team Events":
+                selected_pairs = pairs.copy()
+                if view_event not in ("All Doubles Events", "All Team Events"):
+                    selected_pairs = selected_pairs[selected_pairs["event_name"].astype(str).eq(view_event)]
+                for _, row in selected_pairs.iterrows():
+                    display_rows.append({
+                        "Event": row.get("event_name", ""),
+                        "Type": "Doubles Pair",
+                        "Team / Pair": f"{row.get('player1_name','')} + {row.get('player2_name','')}",
+                        "House": row.get("house", ""),
+                    })
+
+            if not teams.empty and view_event not in doubles_events and view_event != "All Doubles Events":
+                selected_teams = teams.copy()
+                if view_event not in ("All Team Events", "All Doubles Events"):
+                    selected_teams = selected_teams[selected_teams["event_name"].astype(str).eq(view_event)]
+                for _, row in selected_teams.iterrows():
+                    names = " + ".join(str(row.get(f"player{i}_name", "")) for i in range(1, 5))
+                    display_rows.append({
+                        "Event": row.get("event_name", ""),
+                        "Type": "Team",
+                        "Team / Pair": names,
+                        "House": row.get("house", ""),
+                    })
+
+            if not display_rows:
+                st.info("No pairs or teams have been registered for the selected event/season yet.")
+            else:
+                display = pd.DataFrame(display_rows)
+                st.dataframe(display, use_container_width=True, hide_index=True)
+                st.download_button(
+                    "⬇️ Download pair / team list (CSV)",
+                    display.to_csv(index=False).encode("utf-8"),
+                    file_name=f"doubles_and_teams_{CURRENT_SEASON}.csv",
+                    mime="text/csv"
+                )
 
 
 # ---------------------
@@ -2494,6 +2712,7 @@ if menu == "Admin Dashboard":
                     is_mixed_event = "mixed" in winner_event.lower()
                     is_house_event = winner_event in {"Cricket", "Volleyball", "Tug of War"}
                     is_doubles_event = "doubles" in winner_event.lower()
+                    is_registered_team_event = "relay" in winner_event.lower()
 
                     category_options = ["M/F"] if is_mixed_event or is_house_event else ["M", "F"]
                     default_category = "M/F" if category_options == ["M/F"] else "M"
@@ -2518,6 +2737,23 @@ if menu == "Admin Dashboard":
                         candidate_house.update({f"HOUSE::{h}": h for h in eligible_houses})
                         candidate_winner_name.update({f"HOUSE::{h}": h for h in eligible_houses})
                         st.info("This is a house-based team event. Eligible houses are derived from approved registrations for this event.")
+                    elif is_registered_team_event:
+                        registered_teams = load_teams_for_event(winner_event, season=CURRENT_SEASON)
+                        if not registered_teams.empty and "gender" in registered_teams.columns and category in ("M", "F"):
+                            required_gender = "male" if category == "M" else "female"
+                            registered_teams = registered_teams[
+                                registered_teams["gender"].astype(str).str.strip().str.lower().eq(required_gender)
+                            ]
+                        if not registered_teams.empty:
+                            for _, team in registered_teams.iterrows():
+                                team_house = str(team.get("house", "")).strip()
+                                team_members = [str(team.get(f"player{i}_name", "")).strip() for i in range(1, 5)]
+                                team_label = " + ".join(name for name in team_members if name)
+                                team_key = f"TEAM::{team.get('id', team_label)}"
+                                candidate_options[team_key] = f"{team_label} — {team_house}"
+                                candidate_house[team_key] = team_house
+                                candidate_winner_name[team_key] = team_label
+                        st.info("Relay race candidates are loaded from the registered four-member teams list.")
                     elif is_doubles_event:
                         registered_pairs = load_pairs_for_event(winner_event)
                         if not registered_pairs.empty:
@@ -2925,6 +3161,46 @@ if menu == "Admin Dashboard":
                                 with c3:
                                     st.write("")  # spacer
                                 st.markdown("---")
+
+                # Team-event registrations (currently four-member relay teams).
+                st.markdown("---")
+                st.subheader("🏃 Registered Relay Teams")
+                teams_df = load_teams_for_event(season=selected_season())
+                if not teams_df.empty and role != "Super Admin":
+                    house_name = admin_house or (role.replace(" Admin", "") if role.endswith(" Admin") else role)
+                    teams_df = teams_df[teams_df["house"].astype(str) == str(house_name)]
+
+                if teams_df.empty:
+                    st.info("No relay teams registered for this season / House.")
+                else:
+                    team_event_filter = st.selectbox(
+                        "Filter relay teams by event",
+                        ["All Relay Events"] + sorted(teams_df["event_name"].dropna().astype(str).unique().tolist()),
+                        key="admin_relay_team_event_filter"
+                    )
+                    if team_event_filter != "All Relay Events":
+                        teams_df = teams_df[teams_df["event_name"].astype(str) == team_event_filter]
+
+                    team_display_rows = []
+                    for _, team_row in teams_df.iterrows():
+                        team_display_rows.append({
+                            "Event": team_row.get("event_name", ""),
+                            "House": team_row.get("house", ""),
+                            "Gender": team_row.get("gender", ""),
+                            "Member 1": team_row.get("player1_name", ""),
+                            "Member 2": team_row.get("player2_name", ""),
+                            "Member 3": team_row.get("player3_name", ""),
+                            "Member 4": team_row.get("player4_name", ""),
+                        })
+                    team_display = pd.DataFrame(team_display_rows)
+                    st.dataframe(team_display, use_container_width=True, hide_index=True)
+                    st.download_button(
+                        "⬇️ Download Relay Team List (CSV)",
+                        data=team_display.to_csv(index=False).encode("utf-8-sig"),
+                        file_name=f"relay_teams_{selected_season()}.csv",
+                        mime="text/csv",
+                        key="admin_relay_team_download"
+                    )
 
             # Approval is a consequential action: require explicit confirmation.
             @st.dialog("Confirm participant approval")
