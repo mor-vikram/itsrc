@@ -8,3 +8,4 @@ python-dotenv
 supabase
 qrcode
 psycopg2-binary
+streamlit-sortables>=0.3.1
