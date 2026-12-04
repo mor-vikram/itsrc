@@ -1719,7 +1719,7 @@ if menu == "Participant Registration":
             )
             designation = st.selectbox("Post held *", [
                 "CCIT", "PCIT", "CIT", "Addl.CIT", "Jt.CIT", "DCIT", "ACIT", "ITO",
-                "Sr.PS", "PS", "AO-Gr III", "AO-Gr. II", "AO Gr. I", "ITI", "OS",
+                "Sr.PS", "PS", "AO-Gr III", "AO-Gr. II", "AO Gr. I", "ITI", "OS","Sr. HTO","Jr. HTO",
                 "Steno-II", "TA", "Steno-I", "NS", "MTS", "Other"
             ], index=None, placeholder="Select designation")
         with c2:
